@@ -316,19 +316,28 @@ async function out() {
   const me = ++outN; settle(); const w1 = 2 * Math.ceil(L() * PX1 / 2 - .01), n1 = Math.ceil(w1 / LIM), long = n1 > 1, m = qm || (n1 > 2 ? 'cut' : 'one'), n = m === 'one' ? n1 > 2 ? w1 / LIM : n1 : w1 <= LIM * 2 ? 1 : 2, c = compose(w1 > LIM * 2 ? 2 : 4, n), C = long && m === 'cut' ? pieces(c) : [c], B = []; for (const t of C) B.push(await png(t, 1 / n)); const U = await Promise.all(B.map(url)); if (me !== outN) return; blobs = B; const many = C.length > 1;
   $('#outs').className = many ? 'm' : ''; $('#outs').innerHTML = U.map((u, i) => `<div class="im"><img src="${u}" class="go" alt="저장할 라벨 이미지${many ? ' ' + (i + 1) : ''}"></div>${many && dls ? `<button data-dl="${i}">${i + 1}번 저장</button>` : many ? `<span>${i + 1}번</span>` : ''}`).join('');
   $('#dl').hidden = !dls || many && !SITE; if (SITE) $('#dl').textContent = many ? `${C.length}장 모두 저장` : '이미지 저장'; $('#cls').className = many && !SITE ? 'big' : 'no'; $('#qs2').hidden = !long; document.querySelectorAll('#qs2 [data-q]').forEach(b => b.setAttribute('aria-pressed', b.dataset.q === m));
-  $('#qn').textContent = many ? `엡손 앱의 라벨 하나에 1번부터 순서대로 불러와, 저마다 위아래를 꽉 채우고 옆으로 나란히 붙이세요.` : '엡손 앱에 라벨기를 먼저 연결하고, 이미지를 불러와 위아래를 꽉 채우세요.' + (n > 2 ? ' 긴 라벨을 한 장에 담느라 글자 가장자리가 계단처럼 거칠어요.' : '');
+  $('#qn').textContent = (SITE && LW.can ? '이미지로 저장할 때는 ' : '') + (many ? `엡손 앱의 라벨 하나에 1번부터 순서대로 불러와, 저마다 위아래를 꽉 채우고 옆으로 나란히 붙이세요.` : '엡손 앱에 라벨기를 먼저 연결하고, 이미지를 불러와 위아래를 꽉 채우세요.' + (n > 2 ? ' 긴 라벨을 한 장에 담느라 글자 가장자리가 계단처럼 거칠어요.' : ''));
   $('#info').textContent = `${S.tape}mm 라벨지, 높이 ${ph().toFixed(1)}mm, 길이 ${(w1 / PX1).toFixed(0)}mm`;
 }
 /* 이미지 저장 버튼: 클로드 앱에서는 공유 창(사진에 저장)이 뜨지만, 아이폰·아이패드 브라우저에서는 늘 파일로 내려간다. 그때는 길게 누르기를 먼저 안내한다 */
 const UA = navigator.userAgent, iosWeb = (/iP(hone|ad|od)/.test(UA) || /Macintosh/.test(UA) && navigator.maxTouchPoints > 1) && /Safari\//.test(UA);
 if (iosWeb && !SITE) { $('#how').hidden = false; $('#dl').textContent = '파일로 저장'; }
 const ready = async () => { await symReady.catch(() => { }); await kaoReady; await Promise.all(S.objs.filter(o => !'ise'.includes(o.k[0])).map(async o => { const f = byId(o.f); await need(f); if (f.sl) await slice(f, (o.v || '') + calText(o)); })); };
-$('#save').onclick = async () => { if (!S.objs.length && S.pat.k === 'n') return toast('먼저 글자나 도안을 넣어 주세요'); await ready(); qm = ''; await out(); $('#dlg').showModal(); $('#dlg').scrollTop = 0; };
+$('#save').onclick = async () => { if (!S.objs.length && S.pat.k === 'n') return toast('먼저 글자나 도안을 넣어 주세요'); await ready(); qm = ''; await out(); if (!$('#lw').hidden) { $('#lwlog').hidden = true; lwInfo(); } $('#dlg').showModal(); $('#dlg').scrollTop = 0; };
 $('#qs2').onclick = e => { const b = e.target.closest('[data-q]'); if (b) { qm = b.dataset.q; document.querySelectorAll('#qs2 [data-q]').forEach(x => x.setAttribute('aria-pressed', x === b)); setTimeout(out, 30); } };
 const shot = i => { const t = new Date(); return { filename: `label-${S.tape}mm-${pad2(t.getMonth() + 1)}${pad2(t.getDate())}-${pad2(t.getHours())}${pad2(t.getMinutes())}${pad2(t.getSeconds())}${blobs.length > 1 ? '-' + (i + 1) : ''}.png`, data: blobs[i] }; };
 const saveN = async (...n) => { try { await dls.save(...n.map(shot)); } catch { toast('저장이 취소됐어요. 이미지를 길게 눌러 저장해 보세요'); } };
 $('#dl').onclick = () => saveN(...blobs.keys()); $('#outs').onclick = e => { const b = e.target.closest('[data-dl]'); if (b) saveN(+b.dataset.dl); };
 $('#cls').onclick = () => $('#dlg').close();
+/* 라벨기로 바로 인쇄: print.js의 LW. 갤럭시 크롬의 깃허브 페이지에서만 보인다 */
+let lwOn = 0; const lwSay = (m, bad) => { $('#lwt').textContent = m; $('#lwt').className = bad ? 'hint bad' : 'hint'; };
+const lwPlan = () => { const c = compose(4, 1), d = new Uint32Array(g2(c).getImageData(0, 0, c.width, c.height).data.buffer); return LW.plan(c.width, c.height, (x, y) => d[y * c.width + x] === 0xff000000); };
+const lwInfo = () => lwSay(`앞뒤 여백까지 약 ${Math.round(lwPlan().rows / PX1)}mm가 나와요. 엡손 앱은 닫아 주세요.${S.tape === 12 ? '' : ` ${S.tape}mm는 아직 시험해 보지 않았으니 짧은 라벨로 먼저 해 보세요.`}`);
+if (SITE && LW.can) $('#lw').hidden = false; else if (SITE && /Android/.test(UA)) $('#lwno').hidden = false;
+$('#dlg').addEventListener('cancel', e => { if (lwOn) e.preventDefault(); });
+$('#lwgo').onclick = async () => { if (lwOn) return; lwOn = 1; const lock = v => ['#lwgo', '#dl', '#cls'].forEach(q => $(q).disabled = v); lock(true); $('#lwlog').hidden = true;
+  try { await LW.print(lwPlan(), S.tape, lwSay); lwSay('인쇄가 끝났어요. 한 번 더 누르면 한 장 더 나와요.'); } catch (e) { lwSay(e.message, 1); $('#lwlog').hidden = false; } lwOn = 0; lock(false); };
+$('#lwlog').onclick = async () => { const t = `[바로 인쇄 기록] ${S.tape}mm\n${$('#lwt').textContent}\n${LW.log()}\n${UA}`; try { await navigator.clipboard.writeText(t); toast('복사했어요'); } catch { toast('복사하지 못했어요'); } };
 
 /* ---------- 시작 ---------- */
 async function start(d) {
