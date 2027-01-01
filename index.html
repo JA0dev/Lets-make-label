@@ -69,7 +69,9 @@ const ASK = {
   a5: {n:"질문 A (계속 알려줘)", b:[0x1B,0x7B,0x05,0x51,0x05,0x00,0x56,0x7D]},
   b5: {n:"질문 B (계속 알려줘)", b:[0x1B,0x7B,0x05,0x49,0x05,0x00,0x4E,0x7D]}
 };
-const VER = "1단계 시험 v1";
+const VER = "1단계 시험 v2";
+/* 블루투스 직렬 포트로 좁혀야 크롬이 권한과 블루투스 꺼짐을 확인하고 알려 줌 */
+const SPP = "00001101-0000-1000-8000-00805f9b34fb";
 const OPEN_MS = 30000, WAIT_MS = 4000, QUIET_MS = 500, IO_MS = 5000;
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -126,9 +128,9 @@ async function check(){
 function notPicked(){
   say("bad","라벨기를 고르지 않았어요",
    "<p><b>목록에 라벨기가 있었다면</b> 버튼을 다시 눌러 라벨기를 고르고 ‘연결’을 눌러 주세요.</p>"+
-   "<p><b>목록이 비어 있거나 라벨기가 없었다면</b> 아직 짝짓기가 안 된 거예요.</p>"+
-   "<ul><li>폰 설정 → 연결 → 블루투스에서 LW-C610을 찾아 눌러요.</li><li>안 보이면 라벨기를 껐다 켜고 다시 찾아요. 불이 흰색이어야 해요.</li><li>크롬이 ‘근처 기기’ 권한을 물으면 허용해요.</li></ul>",
-   "라벨기를 고르지 않음 (목록에 없었으면 짝짓기 안 됨)");
+   "<p><b>목록이 비어 있었다면</b> 차례로 확인해 주세요.</p>"+
+   "<ul><li>폰의 블루투스가 켜져 있나요?</li><li>폰 설정 → 애플리케이션 → Chrome → 권한에서 ‘근처 기기’가 허용되어 있나요?</li><li>폰 설정 → 연결 → 블루투스의 ‘등록된 기기’에 LW-C610이 있나요? 없으면 라벨기를 켜고 찾아서 등록해요.</li><li>모두 맞는데도 비어 있으면 크롬을 완전히 닫았다가 다시 열어요.</li></ul>",
+   "라벨기를 고르지 않음 (목록이 비었으면 블루투스, 권한, 짝짓기 확인)");
 }
 const openFail = {
   t: "라벨기에 연결하지 못했어요",
@@ -155,7 +157,7 @@ async function run(){
   try {
     say("","라벨기를 골라 주세요","<p>크롬이 보여 주는 목록에서 LW-C610을 고르고 ‘연결’을 눌러요.</p>");
     log("목록 열기");
-    try { port = await navigator.serial.requestPort(); }
+    try { port = await navigator.serial.requestPort({allowedBluetoothServiceClassIds:[SPP], filters:[{bluetoothServiceClassId:SPP}]}); }
     catch(e){
       log("목록 닫힘: " + e.name + " / " + e.message);
       if (e.name === "NotFoundError") return notPicked();
