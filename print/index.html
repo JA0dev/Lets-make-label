@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>라벨기 인쇄 시험</title>
+<style>
+:root{--ink:#1d2320;--sub:#5f6863;--line:#dfe3e0;--bg:#f4f5f4;--card:#fff;--go:#17744a;--go2:#e6f2ec;--bad:#a63a22;--bad2:#fbeeea}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Pretendard,"Apple SD Gothic Neo","Noto Sans KR",system-ui,sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+main{max-width:520px;margin:0 auto;padding:24px 16px 48px}
+h1{font-size:24px;line-height:1.3;margin:0 0 6px}
+h2{font-size:17px;margin:0 0 8px}
+p{margin:0 0 10px}
+.sub{color:var(--sub);font-size:15px}
+section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-top:14px}
+ol,ul{margin:0;padding-left:22px}
+li{margin:5px 0}
+button,.btn{display:block;width:100%;min-height:54px;padding:12px 16px;border:0;border-radius:12px;background:var(--go);color:#fff;font-family:inherit;font-size:17px;font-weight:600;line-height:1.3;text-align:center;text-decoration:none;cursor:pointer;margin-top:14px}
+button.line{background:#fff;color:var(--go);border:1.5px solid var(--go)}
+button:disabled{background:#c9cfcb;color:#4b534e;cursor:default}
+button:focus-visible,.btn:focus-visible,summary:focus-visible{outline:3px solid #7cc4a2;outline-offset:2px}
+#msg.good{background:var(--go2);border-color:#b5d9c7}
+#msg.bad{background:var(--bad2);border-color:#ebc6bc}
+#msg.bad h2{color:var(--bad)}
+#msg.good h2{color:var(--go)}
+#log{margin:0;padding:12px;background:#f4f5f4;border-radius:10px;font:13px/1.55 ui-monospace,"Roboto Mono",Menlo,monospace;white-space:pre-wrap;word-break:normal;overflow-wrap:anywhere;max-height:340px;overflow:auto}
+textarea{width:100%;height:180px;margin-top:12px;font:13px/1.5 monospace;border:1px solid var(--line);border-radius:10px;padding:10px}
+</style>
+</head>
+<body>
+<main>
+<h1>라벨기 인쇄 시험</h1>
+<p class="sub">버튼을 누르면 작은 라벨을 한 장 인쇄해요. 12mm 테이프를 2.6cm쯤 써요.</p>
+
+<section>
+<h2>먼저 준비해 주세요</h2>
+<ol>
+<li>라벨기(LW-C610)를 켜고 폰 가까이에 둬요.</li>
+<li><b>12mm 테이프</b>를 끼워요. 다른 폭이면 인쇄하지 않아요.</li>
+<li>엡손 앱을 완전히 닫아요. 라벨기는 한 번에 한 기기하고만 통신해요.</li>
+</ol>
+<p class="sub" style="margin:14px 0 6px">이렇게 나오면 성공이에요</p>
+<canvas id="pv" role="img" aria-label="인쇄할 그림: 윙크하는 동그란 얼굴" style="display:block;width:100%;border:1px solid var(--line);border-radius:6px"></canvas>
+<button id="go" disabled>연결하고 한 장 인쇄하기</button>
+</section>
+
+<section id="msg" role="status" aria-live="polite" tabindex="-1" hidden>
+<h2 id="mt"></h2><div id="mb"></div>
+</section>
+
+<section>
+<h2>주고받은 기록</h2>
+<pre id="log" tabindex="0" aria-label="주고받은 기록"></pre>
+<button id="copy" class="line">결과 복사하기</button>
+<textarea id="ta" readonly aria-label="결과 전체" hidden></textarea>
+<p class="sub" style="margin:12px 0 0">복사한 내용에는 폰 기종, 크롬 버전, 위 기록만 들어가요. 이 페이지가 따로 어디에 보내지는 않아요.</p>
+</section>
+</main>
+
+<script>
+"use strict";
+/* 2단계: 상태를 확인하고 아주 짧은 라벨 한 장만 인쇄.
+   순서와 값은 tyalie/RE-epson-label-printer(MIT)의 LW-C410 실제 통신 기록을 따르고, 점 수와 여백만 360dpi로 바꿈. */
+const VER = "2단계 인쇄 시험 v1";
+/* 블루투스 직렬 포트로 좁혀야 크롬이 권한과 블루투스 꺼짐을 확인하고 알려 줌 */
+const SPP = "00001101-0000-1000-8000-00805f9b34fb";
+const OPEN_MS = 30000, WAIT_MS = 4000, QUIET_MS = 500, IO_MS = 5000;
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const hex = a => Array.from(a, x => x.toString(16).toUpperCase().padStart(2,"0")).join(" ");
+const txt = a => Array.from(a, x => x>=32&&x<127 ? String.fromCharCode(x) : "·").join("");
+const limit = (p, ms, name) => { let t; return Promise.race([p, new Promise((_,no) => { t=setTimeout(() => no(Object.assign(new Error("시간 초과"),{name})), ms); })]).finally(() => clearTimeout(t)); };
+
+const ua = navigator.userAgent;
+const env = {
+  ios: /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1),
+  android: /Android/.test(ua),
+  samsung: /SamsungBrowser/.test(ua),
+  inapp: /; wv\)|KAKAOTALK|Instagram|FBAN|FBAV|NAVER\(inapp|Line\//i.test(ua),
+  chrome: +((ua.match(/Chrome\/(\d+)/)||[])[1] || 0),
+  model: "", full: "", os: ""
+};
+let code = "시작 전", lines = [], t0 = 0, busy = false;
+
+function log(s){
+  const t = t0 ? ((performance.now()-t0)/1000).toFixed(2).padStart(6) + "초  " : "";
+  lines.push(t + s); $("log").textContent = lines.join("\n"); $("log").scrollTop = 1e6;
+}
+function say(kind, title, html, c){
+  const m = $("msg"); m.hidden = false; m.className = kind;
+  $("mt").textContent = title; $("mb").innerHTML = html;
+  if (c) { code = c; log("결과: " + c); }
+  if (kind) m.scrollIntoView({block:"nearest",behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"});
+}
+const SEND = "<p>아래 <b>결과 복사하기</b>를 눌러 친구에게 보내 주세요.</p>";
+
+/* ── 브라우저 확인 ── */
+async function check(){
+  try {
+    const h = await navigator.userAgentData.getHighEntropyValues(["model","platformVersion","fullVersionList"]);
+    env.model = h.model || ""; env.os = h.platformVersion || "";
+    env.full = (h.fullVersionList||[]).map(x => x.brand+" "+x.version).filter(x => !/not/i.test(x)).join(", ");
+  } catch(e){}
+  log("기종: " + (env.model || "알 수 없음") + (env.os ? " / OS " + env.os : ""));
+  log("브라우저: " + (env.full || "Chrome " + (env.chrome || "아님")));
+  log("기기 연결 기능: " + ("serial" in navigator ? "있음" : "없음"));
+  if (env.ios) return say("bad","아이폰과 아이패드에서는 안 돼요","<p>이 시험은 갤럭시의 크롬 앱에서만 할 수 있어요.</p>","지원 안 함: 아이폰·아이패드");
+  if (!isSecureContext) return say("bad","주소가 https로 시작해야 해요","<p>받은 링크를 그대로 눌러서 다시 열어 주세요.</p>","지원 안 함: https 아님");
+  if ("serial" in navigator) { $("go").disabled = false; return; }
+  const open = env.android && /^https?:$/.test(location.protocol)
+    ? '<a class="btn" href="intent://'+location.host+location.pathname+'#Intent;scheme=https;package=com.android.chrome;end">크롬 앱에서 열기</a>' : "";
+  if (env.inapp || env.samsung)
+    return say("bad","크롬 앱에서 열어 주세요","<p>지금은 "+(env.samsung?"삼성 인터넷":"메신저나 다른 앱 안의 브라우저")+"로 열려 있어서 라벨기에 연결할 수 없어요.</p>"+open+'<p class="sub" style="margin-top:10px">버튼이 안 되면 주소를 복사해 크롬 앱에 붙여 넣어 주세요.</p>',"지원 안 함: 크롬 앱이 아님");
+  if (env.android && env.chrome && env.chrome < 138)
+    return say("bad","크롬을 업데이트해 주세요","<p>지금 크롬은 "+env.chrome+" 버전이에요. 138 이상이어야 해요. Play 스토어에서 Chrome을 업데이트한 뒤 이 페이지를 다시 열어 주세요.</p>","지원 안 함: 크롬 버전 낮음");
+  say("bad","이 브라우저에서는 연결할 수 없어요","<p>갤럭시의 크롬 앱에서 열어 주세요. 이미 크롬이라면 결과를 복사해서 보내 주세요.</p>"+open,"지원 안 함: 연결 기능 없음");
+}
+
+/* ── 안내 문구 ── */
+function notPicked(){
+  say("bad","라벨기를 고르지 않았어요",
+   "<p><b>목록에 라벨기가 있었다면</b> 버튼을 다시 눌러 라벨기를 고르고 ‘연결’을 눌러 주세요.</p>"+
+   "<p><b>목록이 비어 있었다면</b> 차례로 확인해 주세요.</p>"+
+   "<ul><li>폰의 블루투스가 켜져 있나요?</li><li>폰 설정 → 애플리케이션 → Chrome → 권한에서 ‘근처 기기’가 허용되어 있나요?</li><li>폰 설정 → 연결 → 블루투스의 ‘등록된 기기’에 LW-C610이 있나요? 없으면 라벨기를 켜고 찾아서 등록해요.</li><li>모두 맞는데도 비어 있으면 크롬을 완전히 닫았다가 다시 열어요.</li></ul>",
+   "라벨기를 고르지 않음 (목록이 비었으면 블루투스, 권한, 짝짓기 확인)");
+}
+const openFail = {
+  t: "라벨기에 연결하지 못했어요",
+  h: "<p>짝짓기는 되어 있지만 연결이 안 됐어요. 하나씩 해 보고 다시 눌러 주세요.</p><ul><li>최근 앱 화면에서 엡손 앱을 밀어서 닫아요.</li><li>다른 폰이나 태블릿이 라벨기에 붙어 있으면 그쪽 블루투스를 꺼요.</li><li>라벨기를 껐다 켜요.</li><li>그래도 안 되면 블루투스 설정에서 라벨기를 지우고 다시 짝짓기해요.</li></ul>"
+};
+
+/* ── 대답 풀이 ── */
+const ST = {"00":"쉬는 중","01":"테이프 이송 중","02":"인쇄 중","03":"데이터 받는 중","04":"이송 끝","05":"인쇄 끝"};
+const ER = {"00":"없음","01":"커터 문제","06":"테이프 없음","15":"헤드가 뜨거움","21":"뚜껑 열림","42":"테이프 끝"};
+const TW = {"01":"6mm","02":"9mm","03":"12mm","04":"18mm","05":"24mm","0B":"4mm","51":"6mm","52":"9mm","53":"12mm","54":"18mm","55":"24mm","5B":"4mm"};
+function parse(a){
+  const o = {}; for (const m of txt(a).matchAll(/([A-Z]{2})[:=]([0-9A-Fa-f]{2})(?![0-9A-Fa-f])/g)) o[m[1]] = m[2].toUpperCase();
+  return "ST" in o ? o : null;
+}
+const show = (map, v) => v === undefined ? "알려 주지 않음" : (map[v] || "모르는 값") + " (" + v + ")";
+
+/* ── 인쇄할 그림: 6mm 윙크 얼굴. 한 칸이 점 6개 ── */
+const DOTS = 144, MARGIN = 142, CELL = 6;      // 12mm 테이프, 360dpi. 앞뒤 여백 10mm
+const FACE = [
+"....######....",
+"..##......##..",
+".#..........#.",
+".#..........#.",
+"#...#........#",
+"#...#....###.#",
+"#...#........#",
+"#............#",
+"#..#......#..#",
+"#...#....#...#",
+".#...####...#.",
+".#..........#.",
+"..##......##..",
+"....######...."];
+const WIDE = FACE[0].length*CELL, TOP = (DOTS-FACE.length*CELL)/2;
+const dot = (x, y) => (FACE[Math.floor((y-TOP)/CELL)]||"")[Math.floor(x/CELL)] === "#";
+/* ── 신호 만들기 ── */
+const frame = (c, ...v) => [0x1B,0x7B,v.length+3,c,...v,(c+v.reduce((a,b)=>a+b,0))&255,0x7D];
+const le = (n, k) => Array.from({length:k}, (_,i) => (n >> (8*i)) & 255);
+const Q0 = frame(0x51,0,0), Q5 = frame(0x51,5,0), RESET = frame(0x21), END = frame(0x40);
+function job(dots, margin, wide, at){
+  const rows = wide + margin*2, out = [
+    ...END, ...frame(0x7B,0,0,0x53,0x54), ...frame(0x43,2,2,1,1), ...frame(0x44,5), ...frame(0x47),
+    ...Q5, ...frame(0x4C,...le(rows,4)), ...frame(0x54,...le(margin,2)) ];
+  for (let r=0; r<rows; r++){
+    const b = new Array((dots+7)>>3).fill(0), x = r-margin;
+    if (x>=0 && x<wide) for (let i=0; i<dots; i++) if (at(x, dots-1-i)) b[i>>3] |= 128>>(i&7);
+    out.push(0x1B,0x2E,0,0,0,1,...le(dots,2),...b);
+  }
+  return new Uint8Array([...out, 0x0C, ...END]);
+}
+(() => { const c = $("pv"), g = c.getContext("2d"); c.width = WIDE+MARGIN*2; c.height = 170;
+  g.fillStyle = "#fff"; g.fillRect(0,0,c.width,170); g.fillStyle = "#111";
+  for (let x=0;x<WIDE;x++) for (let y=0;y<DOTS;y++) if (dot(x,y)) g.fillRect(MARGIN+x,13+y,1,1); })();
+
+const STOP = "<p><b>라벨기가 계속 움직이거나 이상하면</b> 라벨기 전원을 꺼 주세요. 다시 누르지 말고 결과를 먼저 보내 주세요.</p>";
+/* ── 확인하고 한 장 인쇄 ── */
+async function run(){
+  if (busy) return; busy = true; $("go").disabled = true;
+  if (t0) lines.push("", "──── 다시 시도 ────");
+  t0 = performance.now(); code = "진행 중";
+  let port, reader, writer, pump, lost = null, stuck = false, asking = false, again = true;
+  let buf = [], seen = [], quietLog = false;
+  try {
+    say("","라벨기를 골라 주세요","<p>크롬이 보여 주는 목록에서 LW-C610을 고르고 ‘연결’을 눌러요.</p>");
+    try { port = await navigator.serial.requestPort({allowedBluetoothServiceClassIds:[SPP], filters:[{bluetoothServiceClassId:SPP}]}); }
+    catch(e){ log("목록 닫힘: " + e.name + " / " + e.message); return notPicked(); }
+    say("","연결하는 중이에요","<p>30초쯤 걸릴 수 있어요. 화면을 켜 두세요.</p>");
+    log("연결 시작");
+    try { const o = port.open({baudRate:115200, bufferSize:4096}); o.catch(()=>{}); await limit(o, OPEN_MS, "OpenTimeout"); }
+    catch(e){ log("연결 실패: " + e.name + " / " + e.message); stuck = e.name === "OpenTimeout";
+      return say("bad", openFail.t, openFail.h + SEND, stuck ? "연결 실패 (시간 초과)" : "연결 실패"); }
+    log("연결됨");
+    writer = port.writable.getWriter(); reader = port.readable.getReader();
+    let prev = "";
+    pump = (async () => {
+      try { for(;;){ const {value, done} = await reader.read(); if (done) break;
+        buf.push(...value);
+        for (;;){ // 64바이트짜리 상태 대답을 하나씩 꺼냄
+          const a = txt(buf).indexOf("@BDC ST"); if (a < 0 || buf.length < a+64) break;
+          const raw = buf.slice(a, a+64); buf = buf.slice(a+64); const o = parse(raw); if (!o) continue;
+          seen.push(o); const s = txt(raw); if (s !== prev) log("← 상태 " + s); prev = s;
+        } } }
+      catch(e){ lost = e; log("읽기 끊김: " + e.name + " / " + e.message); }
+    })();
+    const send = async (name, b, ms=IO_MS) => { log("→ " + name + " " + b.length + "바이트" + (b.length < 20 ? "  " + hex(b) : "")); 
+      for (let i=0; i<b.length; i+=512){ if (lost) throw lost; await limit(writer.write(Uint8Array.from(b.slice(i,i+512))), ms, "WriteTimeout"); } };
+    const next = async (n, ms) => { const s = performance.now(); while (!lost && seen.length <= n && performance.now()-s < ms) await sleep(40); return seen.length > n ? seen[seen.length-1] : null; };
+
+    say("","라벨기를 확인하는 중이에요","");
+    await sleep(500);
+    await send("상태 묻기", Q0);
+    let o = await next(0, WAIT_MS);
+    if (!o) return say("bad", lost ? "연결이 끊겼어요" : "라벨기가 대답하지 않아요","<p>아직 인쇄하지 않았어요. 라벨기를 껐다 켜고 다시 해 주세요.</p>"+SEND, "인쇄 안 함: 상태 대답 없음");
+    if (o.ER !== "00") return say("bad","라벨기에 문제가 있대요","<p>문제: "+show(ER,o.ER)+". 아직 인쇄하지 않았어요. 테이프와 뚜껑을 확인하고 다시 해 주세요.</p>"+SEND,"인쇄 안 함: 문제 "+o.ER);
+    if (!["00","04","05"].includes(o.ST)) return say("bad","라벨기가 다른 일을 하고 있어요","<p>아직 인쇄하지 않았어요. 잠시 뒤 다시 해 주세요.</p>"+SEND,"인쇄 안 함: 상태 "+o.ST);
+    if (!["03","53"].includes(o.TW)) return say("bad","12mm 테이프를 끼워 주세요","<p>지금 끼운 테이프: "+show(TW,o.TW)+". 이 시험은 12mm에 맞춰져 있어서 아직 인쇄하지 않았어요.</p>","인쇄 안 함: 테이프 "+o.TW);
+
+    say("","인쇄하는 중이에요","<p>라벨이 나올 때까지 화면을 켜 두세요. 이상하면 라벨기 전원을 끄면 돼요.</p>");
+    again = false;                                  // 여기부터는 실패해도 바로 다시 인쇄하지 않음
+    await send("초기화", RESET);
+    asking = true; let n = seen.length;
+    await send("상태 계속 묻기", Q5);
+    o = await next(n, WAIT_MS);
+    if (!o || o.ER !== "00") return say("bad","인쇄 직전에 멈췄어요","<p>인쇄 신호는 보내지 않았어요.</p>"+SEND,"인쇄 안 함: 초기화 뒤 " + (o ? "문제 "+o.ER : "대답 없음"));
+    n = seen.length;
+    await send("인쇄 데이터", job(DOTS, MARGIN, WIDE, dot), 15000);
+    const s = performance.now(); let moved = false, done = false, err = null;
+    while (!lost && !done && !err && performance.now()-s < 40000){
+      for (; n < seen.length; n++){ const q = seen[n];
+        if (q.ER !== "00") { err = q; break; }
+        if (["01","02","03"].includes(q.ST)) moved = true;
+        if (q.ST === "05" || (moved && (q.ST === "00" || q.ST === "04"))) done = true; }
+      await sleep(40);
+    }
+    const LOOK = "<p>나온 라벨을 <b>자 옆에 놓고 사진</b>을 찍어 결과와 함께 보내 주세요. 얼굴은 가로세로 6mm, 라벨 전체는 약 26mm가 맞아요.</p>";
+    if (done) { again = true; return say("good","인쇄가 끝났대요", LOOK + SEND, "인쇄 끝 신호 받음"); }
+    if (err) return say("bad","인쇄 중에 문제가 생겼대요","<p>문제: "+show(ER,err.ER)+"</p>"+STOP+SEND,"인쇄 중 문제 "+err.ER+" / 상태 "+err.ST);
+    if (lost) return say("bad","인쇄 중에 연결이 끊겼어요", STOP + SEND, "인쇄 중 연결 끊김");
+    return say("bad", moved ? "끝났다는 대답이 안 왔어요" : "라벨기가 인쇄를 시작하지 않았어요","<p>라벨이 나왔는지 봐 주세요. 나왔다면 사진도 보내 주세요.</p>"+STOP+SEND, moved ? "인쇄 시작했지만 끝 신호 없음" : "인쇄 시작 안 함");
+  } catch(e){
+    log("오류: " + e.name + " / " + e.message); if (e.name === "WriteTimeout") stuck = true;
+    say("bad","중간에 문제가 생겼어요", STOP + SEND, "오류: " + e.name);
+  } finally {
+    const quiet = async p => { try { await limit(Promise.resolve(p), 2000, "CloseTimeout"); } catch(e){ if (e.name==="CloseTimeout") stuck = true; } };
+    if (writer && asking && !lost && !stuck) { await quiet(writer.write(Uint8Array.from(Q0))); await sleep(300); await quiet(writer.write(Uint8Array.from(Q0))); await sleep(300); }
+    if (reader) { await quiet(reader.cancel()); await quiet(pump); try { reader.releaseLock(); } catch(e){} }
+    if (writer) { try { writer.releaseLock(); } catch(e){} }
+    if (port && writer) { await quiet(port.close()); log("연결 닫음"); }
+    busy = false;
+    if (!again) $("go").textContent = "결과를 먼저 보내 주세요";
+    else { $("go").disabled = false; $("go").textContent = stuck ? "새로 고치고 다시 하기" : code === "인쇄 끝 신호 받음" ? "한 장 더 인쇄하기" : "다시 하기";
+      $("go").onclick = stuck ? () => location.reload() : run; }
+  }
+}
+$("go").onclick = run;
+
+$("copy").onclick = async () => {
+  const s = ["[라벨기 인쇄 시험 결과] " + VER, new Date().toLocaleString("ko-KR"), "결과: " + code, "", lines.join("\n"), "", "UA: " + ua].join("\n");
+  try { await navigator.clipboard.writeText(s); $("copy").textContent = "복사했어요. 친구에게 붙여 넣어 주세요"; setTimeout(() => $("copy").textContent = "결과 복사하기", 4000); }
+  catch(e){ $("ta").hidden = false; $("ta").value = s; $("ta").focus(); $("ta").select(); $("copy").textContent = "아래 글을 길게 눌러 복사해 주세요"; }
+};
+check();
+</script>
+</body>
+</html>
