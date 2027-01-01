@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>라벨기 연결 시험</title>
+<style>
+:root{--ink:#1d2320;--sub:#5f6863;--line:#dfe3e0;--bg:#f4f5f4;--card:#fff;--go:#17744a;--go2:#e6f2ec;--bad:#a63a22;--bad2:#fbeeea}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Pretendard,"Apple SD Gothic Neo","Noto Sans KR",system-ui,sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+main{max-width:520px;margin:0 auto;padding:24px 16px 48px}
+h1{font-size:24px;line-height:1.3;margin:0 0 6px}
+h2{font-size:17px;margin:0 0 8px}
+p{margin:0 0 10px}
+.sub{color:var(--sub);font-size:15px}
+section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-top:14px}
+ol,ul{margin:0;padding-left:22px}
+li{margin:5px 0}
+button,.btn{display:block;width:100%;min-height:54px;padding:12px 16px;border:0;border-radius:12px;background:var(--go);color:#fff;font-family:inherit;font-size:17px;font-weight:600;line-height:1.3;text-align:center;text-decoration:none;cursor:pointer;margin-top:14px}
+button.line{background:#fff;color:var(--go);border:1.5px solid var(--go)}
+button:disabled{background:#c9cfcb;color:#4b534e;cursor:default}
+button:focus-visible,.btn:focus-visible,summary:focus-visible{outline:3px solid #7cc4a2;outline-offset:2px}
+#msg.good{background:var(--go2);border-color:#b5d9c7}
+#msg.bad{background:var(--bad2);border-color:#ebc6bc}
+#msg.bad h2{color:var(--bad)}
+#msg.good h2{color:var(--go)}
+#log{margin:0;padding:12px;background:#f4f5f4;border-radius:10px;font:13px/1.55 ui-monospace,"Roboto Mono",Menlo,monospace;white-space:pre-wrap;word-break:normal;overflow-wrap:anywhere;max-height:340px;overflow:auto}
+textarea{width:100%;height:180px;margin-top:12px;font:13px/1.5 monospace;border:1px solid var(--line);border-radius:10px;padding:10px}
+</style>
+</head>
+<body>
+<main>
+<h1>라벨기 연결 시험</h1>
+<p class="sub">라벨기에 “지금 상태가 어때?”라고만 물어봐요. 인쇄하거나 테이프를 움직이는 신호는 보내지 않아요.</p>
+
+<section>
+<h2>먼저 준비해 주세요</h2>
+<ol>
+<li>라벨기(LW-C610)를 켜고 폰 가까이에 둬요.</li>
+<li>폰 설정 → 연결 → 블루투스에서 라벨기와 짝짓기해요.</li>
+<li>엡손 앱을 완전히 닫아요. 라벨기는 한 번에 한 기기하고만 통신해요.</li>
+</ol>
+<button id="go" disabled>라벨기에 연결하기</button>
+</section>
+
+<section id="msg" role="status" aria-live="polite" tabindex="-1" hidden>
+<h2 id="mt"></h2><div id="mb"></div>
+</section>
+
+<section>
+<h2>주고받은 기록</h2>
+<pre id="log" tabindex="0" aria-label="주고받은 기록"></pre>
+<button id="copy" class="line">결과 복사하기</button>
+<textarea id="ta" readonly aria-label="결과 전체" hidden></textarea>
+<p class="sub" style="margin:12px 0 0">복사한 내용에는 폰 기종, 크롬 버전, 위 기록만 들어가요. 이 페이지가 따로 어디에 보내지는 않아요.</p>
+</section>
+</main>
+
+<script>
+"use strict";
+/* 1단계: 연결하고 상태만 묻기.
+   보낼 수 있는 신호는 아래 네 개뿐. 인쇄(ESC . / 0C), 초기화(!), 이송(+), 절단(C) 신호는 이 파일에 없음.
+   참고: tyalie/RE-epson-label-printer (MIT, LW-C410 실제 통신 기록) */
+const ASK = {
+  a1: {n:"질문 A (한 번)",       b:[0x1B,0x7B,0x05,0x51,0x00,0x00,0x51,0x7D]},
+  b1: {n:"질문 B (한 번)",       b:[0x1B,0x7B,0x05,0x49,0x00,0x00,0x49,0x7D]},
+  a5: {n:"질문 A (계속 알려줘)", b:[0x1B,0x7B,0x05,0x51,0x05,0x00,0x56,0x7D]},
+  b5: {n:"질문 B (계속 알려줘)", b:[0x1B,0x7B,0x05,0x49,0x05,0x00,0x4E,0x7D]}
+};
+const VER = "1단계 시험 v1";
+const OPEN_MS = 30000, WAIT_MS = 4000, QUIET_MS = 500, IO_MS = 5000;
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const hex = a => Array.from(a, x => x.toString(16).toUpperCase().padStart(2,"0")).join(" ");
+const txt = a => Array.from(a, x => x>=32&&x<127 ? String.fromCharCode(x) : "·").join("");
+const limit = (p, ms, name) => { let t; return Promise.race([p, new Promise((_,no) => { t=setTimeout(() => no(Object.assign(new Error("시간 초과"),{name})), ms); })]).finally(() => clearTimeout(t)); };
+
+const ua = navigator.userAgent;
+const env = {
+  ios: /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1),
+  android: /Android/.test(ua),
+  samsung: /SamsungBrowser/.test(ua),
+  inapp: /; wv\)|KAKAOTALK|Instagram|FBAN|FBAV|NAVER\(inapp|Line\//i.test(ua),
+  chrome: +((ua.match(/Chrome\/(\d+)/)||[])[1] || 0),
+  model: "", full: "", os: ""
+};
+let code = "시작 전", lines = [], t0 = 0, busy = false;
+
+function log(s){
+  const t = t0 ? ((performance.now()-t0)/1000).toFixed(2).padStart(6) + "초  " : "";
+  lines.push(t + s); $("log").textContent = lines.join("\n"); $("log").scrollTop = 1e6;
+}
+function say(kind, title, html, c){
+  const m = $("msg"); m.hidden = false; m.className = kind;
+  $("mt").textContent = title; $("mb").innerHTML = html;
+  if (c) { code = c; log("결과: " + c); }
+  if (kind) m.scrollIntoView({block:"nearest",behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"});
+}
+const SEND = "<p>아래 <b>결과 복사하기</b>를 눌러 친구에게 보내 주세요.</p>";
+
+/* ── 브라우저 확인 ── */
+async function check(){
+  try {
+    const h = await navigator.userAgentData.getHighEntropyValues(["model","platformVersion","fullVersionList"]);
+    env.model = h.model || ""; env.os = h.platformVersion || "";
+    env.full = (h.fullVersionList||[]).map(x => x.brand+" "+x.version).filter(x => !/not/i.test(x)).join(", ");
+  } catch(e){}
+  log("기종: " + (env.model || "알 수 없음") + (env.os ? " / OS " + env.os : ""));
+  log("브라우저: " + (env.full || "Chrome " + (env.chrome || "아님")));
+  log("기기 연결 기능: " + ("serial" in navigator ? "있음" : "없음"));
+  if (env.ios) return say("bad","아이폰과 아이패드에서는 안 돼요","<p>이 시험은 갤럭시의 크롬 앱에서만 할 수 있어요.</p>","지원 안 함: 아이폰·아이패드");
+  if (!isSecureContext) return say("bad","주소가 https로 시작해야 해요","<p>받은 링크를 그대로 눌러서 다시 열어 주세요.</p>","지원 안 함: https 아님");
+  if ("serial" in navigator) { $("go").disabled = false; return; }
+  const open = env.android && /^https?:$/.test(location.protocol)
+    ? '<a class="btn" href="intent://'+location.host+location.pathname+'#Intent;scheme=https;package=com.android.chrome;end">크롬 앱에서 열기</a>' : "";
+  if (env.inapp || env.samsung)
+    return say("bad","크롬 앱에서 열어 주세요","<p>지금은 "+(env.samsung?"삼성 인터넷":"메신저나 다른 앱 안의 브라우저")+"로 열려 있어서 라벨기에 연결할 수 없어요.</p>"+open+'<p class="sub" style="margin-top:10px">버튼이 안 되면 주소를 복사해 크롬 앱에 붙여 넣어 주세요.</p>',"지원 안 함: 크롬 앱이 아님");
+  if (env.android && env.chrome && env.chrome < 138)
+    return say("bad","크롬을 업데이트해 주세요","<p>지금 크롬은 "+env.chrome+" 버전이에요. 138 이상이어야 해요. Play 스토어에서 Chrome을 업데이트한 뒤 이 페이지를 다시 열어 주세요.</p>","지원 안 함: 크롬 버전 낮음");
+  say("bad","이 브라우저에서는 연결할 수 없어요","<p>갤럭시의 크롬 앱에서 열어 주세요. 이미 크롬이라면 결과를 복사해서 보내 주세요.</p>"+open,"지원 안 함: 연결 기능 없음");
+}
+
+/* ── 안내 문구 ── */
+function notPicked(){
+  say("bad","라벨기를 고르지 않았어요",
+   "<p><b>목록에 라벨기가 있었다면</b> 버튼을 다시 눌러 라벨기를 고르고 ‘연결’을 눌러 주세요.</p>"+
+   "<p><b>목록이 비어 있거나 라벨기가 없었다면</b> 아직 짝짓기가 안 된 거예요.</p>"+
+   "<ul><li>폰 설정 → 연결 → 블루투스에서 LW-C610을 찾아 눌러요.</li><li>안 보이면 라벨기를 껐다 켜고 다시 찾아요. 불이 흰색이어야 해요.</li><li>크롬이 ‘근처 기기’ 권한을 물으면 허용해요.</li></ul>",
+   "라벨기를 고르지 않음 (목록에 없었으면 짝짓기 안 됨)");
+}
+const openFail = {
+  t: "라벨기에 연결하지 못했어요",
+  h: "<p>짝짓기는 되어 있지만 연결이 안 됐어요. 하나씩 해 보고 다시 눌러 주세요.</p><ul><li>최근 앱 화면에서 엡손 앱을 밀어서 닫아요.</li><li>다른 폰이나 태블릿이 라벨기에 붙어 있으면 그쪽 블루투스를 꺼요.</li><li>라벨기를 껐다 켜요.</li><li>그래도 안 되면 블루투스 설정에서 라벨기를 지우고 다시 짝짓기해요.</li></ul>"
+};
+
+/* ── 대답 풀이 ── */
+const ST = {"00":"쉬는 중","01":"테이프 이송 중","02":"인쇄 중","03":"데이터 받는 중","04":"이송 끝","05":"인쇄 끝"};
+const ER = {"00":"없음","01":"커터 문제","06":"테이프 없음","15":"헤드가 뜨거움","21":"뚜껑 열림","42":"테이프 끝"};
+const TW = {"01":"6mm","02":"9mm","03":"12mm","04":"18mm","05":"24mm","0B":"4mm","51":"6mm","52":"9mm","53":"12mm","54":"18mm","55":"24mm","5B":"4mm"};
+function parse(a){
+  const o = {}; for (const m of txt(a).matchAll(/([A-Z]{2})[:=]([0-9A-Fa-f]{2})(?![0-9A-Fa-f])/g)) o[m[1]] = m[2].toUpperCase();
+  return "ST" in o ? o : null;
+}
+const show = (map, v) => v === undefined ? "알려 주지 않음" : (map[v] || "모르는 값") + " (" + v + ")";
+
+/* ── 연결하고 묻기 ── */
+async function run(){
+  if (busy) return; busy = true; $("go").disabled = true;
+  if (t0) lines.push("", "──── 다시 시도 ────");
+  t0 = performance.now(); code = "진행 중";
+  let port, reader, writer, pump, lost = null, stuck = false, repeating = [];
+  let buf = [], last = 0;
+  try {
+    say("","라벨기를 골라 주세요","<p>크롬이 보여 주는 목록에서 LW-C610을 고르고 ‘연결’을 눌러요.</p>");
+    log("목록 열기");
+    try { port = await navigator.serial.requestPort(); }
+    catch(e){
+      log("목록 닫힘: " + e.name + " / " + e.message);
+      if (e.name === "NotFoundError") return notPicked();
+      if (e.name === "SecurityError") return say("bad","크롬이 연결을 막았어요","<p>주소창 왼쪽 아이콘 → 권한에서 이 사이트가 차단되어 있는지 확인해 주세요. 폰 설정 → 애플리케이션 → Chrome → 권한에서 ‘근처 기기’도 허용해 주세요.</p>"+SEND,"크롬이 연결을 막음");
+      return say("bad","목록을 열지 못했어요","<p>블루투스가 켜져 있는지, 폰 설정 → 애플리케이션 → Chrome → 권한에서 ‘근처 기기’가 허용되어 있는지 확인해 주세요.</p>"+SEND,"목록 열기 실패");
+    }
+    const info = port.getInfo ? port.getInfo() : {};
+    log("고른 기기 정보: " + JSON.stringify(info));
+
+    say("","연결하는 중이에요","<p>30초쯤 걸릴 수 있어요. 화면을 켜 두세요.</p>");
+    log("연결 시작");
+    try { const opening = port.open({baudRate:115200, bufferSize:4096}); opening.catch(()=>{}); await limit(opening, OPEN_MS, "OpenTimeout"); }
+    catch(e){
+      log("연결 실패: " + e.name + " / " + e.message);
+      if (e.name === "OpenTimeout") stuck = true;
+      return say("bad", openFail.t, (stuck ? "<p>30초를 기다려도 연결되지 않았어요. 이번에는 이 페이지를 새로 고친 뒤 다시 해 주세요. 새로 고치기 전에 결과를 먼저 복사해 주세요.</p>" : "") + openFail.h + SEND, stuck ? "연결 실패 (시간 초과)" : "연결 실패");
+    }
+    log("연결됨");
+
+    writer = port.writable.getWriter(); reader = port.readable.getReader();
+    pump = (async () => {
+      try { for(;;){ const {value, done} = await reader.read(); if (done) break;
+        if (value && value.length){ buf.push(...value); last = performance.now(); log("← 받음 " + value.length + "바이트\n" + hex(value) + "\n" + txt(value)); } } }
+      catch(e){ lost = e; log("읽기 끊김: " + e.name + " / " + e.message); }
+    })();
+
+    const listen = async ms => { const s = performance.now();
+      while (!lost && performance.now()-s < ms && !(buf.length && performance.now()-last > QUIET_MS)) await sleep(50);
+      const got = buf; buf = []; return got; };
+    const send = async k => { const q = ASK[k]; log("→ 보냄 " + q.n + "\n" + hex(q.b)); await limit(writer.write(new Uint8Array(q.b)), IO_MS, "WriteTimeout"); };
+    const ask = async (k, ms) => { await send(k); const g = await listen(ms); if (!g.length) log("   대답 없음 (" + ms/1000 + "초 기다림)"); return g; };
+
+    say("","상태를 묻는 중이에요","<p>20초 안에 끝나요.</p>");
+    const got = {};
+    const early = await listen(700); if (early.length) got["묻기 전"] = early;
+    try {
+      got.A = await ask("a1", WAIT_MS);
+      if (!lost) got.B = await ask("b1", WAIT_MS);
+      if (!lost && !got.A.length && !got.B.length){
+        repeating.push("b1"); got.B = await ask("b5", WAIT_MS); await send("b1"); repeating = [];
+        if (!lost && !got.B.length){ repeating.push("a1"); got.A = await ask("a5", WAIT_MS); await send("a1"); repeating = []; }
+        await listen(700);
+      }
+    } catch(e){ log("보내기 실패: " + e.name + " / " + e.message); lost = lost || e; if (e.name === "WriteTimeout") stuck = true; }
+
+    const who = Object.keys(got).filter(k => got[k] && got[k].length);
+    const ok = who.find(k => parse(got[k]));
+    if (ok){
+      const o = parse(got[ok]), names = who.filter(k => parse(got[k])).join(", ");
+      return say("good","라벨기가 대답했어요","<ul><li>상태: "+show(ST,o.ST)+"</li><li>문제: "+show(ER,o.ER)+"</li><li>끼운 테이프: "+show(TW,o.TW)+"</li></ul><p>실제로 끼운 테이프 폭과 같은지 봐 주세요.</p>"+SEND,"성공, 대답한 질문: " + names + " / 상태 " + o.ST + ", 문제 " + (o.ER||"?") + ", 테이프 " + (o.TW||"?"));
+    }
+    if (who.length) return say("good","대답은 왔는데 처음 보는 모양이에요","<p>연결은 잘 됐어요. 이 기록이 있으면 뜻을 알아낼 수 있어요.</p>"+SEND,"알 수 없는 대답: " + who.join(", "));
+    if (lost) return say("bad","연결이 중간에 끊겼어요","<p>라벨기가 켜져 있는지 보고, 폰 가까이에 두고 다시 눌러 주세요.</p>"+SEND,"연결 끊김");
+    return say("bad","연결은 됐는데 대답이 없어요","<p>라벨기가 이 질문을 못 알아들었거나 다른 앱과 통신 중일 수 있어요. 엡손 앱을 닫고 라벨기를 껐다 켠 뒤 한 번만 더 해 주세요. 그래도 같으면 그것도 중요한 결과예요.</p>"+SEND,"대답 없음");
+  } catch(e){
+    log("예상 못 한 오류: " + e.name + " / " + e.message);
+    say("bad","예상하지 못한 문제가 생겼어요", SEND, "예상 못 한 오류");
+  } finally {
+    const quiet = async p => { try { await limit(Promise.resolve(p), 2000, "CloseTimeout"); } catch(e){ if (e.name==="CloseTimeout") stuck = true; } };
+    if (writer && !lost) for (const k of repeating) await quiet(writer.write(new Uint8Array(ASK[k].b)));
+    if (reader) { await quiet(reader.cancel()); await quiet(pump); try { reader.releaseLock(); } catch(e){} }
+    if (writer) { try { writer.releaseLock(); } catch(e){} }
+    if (port && writer) { await quiet(port.close()); log("연결 닫음"); }
+    busy = false; $("go").disabled = false; $("go").textContent = stuck ? "새로 고치고 다시 하기" : "다시 시험하기";
+    $("go").onclick = stuck ? () => location.reload() : run;
+  }
+}
+$("go").onclick = run;
+
+$("copy").onclick = async () => {
+  const s = ["[라벨기 연결 시험 결과] " + VER, new Date().toLocaleString("ko-KR"), "결과: " + code, "", lines.join("\n"), "", "UA: " + ua].join("\n");
+  try { await navigator.clipboard.writeText(s); $("copy").textContent = "복사했어요. 친구에게 붙여 넣어 주세요"; setTimeout(() => $("copy").textContent = "결과 복사하기", 4000); }
+  catch(e){ $("ta").hidden = false; $("ta").value = s; $("ta").focus(); $("ta").select(); $("copy").textContent = "아래 글을 길게 눌러 복사해 주세요"; }
+};
+check();
+</script>
+</body>
+</html>
